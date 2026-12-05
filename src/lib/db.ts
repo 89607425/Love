@@ -16,6 +16,16 @@ function query(strings: TemplateStringsArray, ...params: unknown[]) {
 
 let initialized = false;
 
+// 初始菜品库——用户给的清单，仅首次部署时写入，之后完全交给页面管理
+const SEED_DISHES = [
+  "铁锅焖面", "锅包肉", "炒菜-湘菜", "粤菜", "螺狮粉", "椰子鸡", "鸡公煲",
+  "pizza", "麦当劳肯德基", "饺子", "麻辣烫", "铁锅炖", "食堂", "塔克",
+  "海底捞捞饭", "炸鸡", "鸡柳大人", "盖码饭", "卤肉饭", "汉堡", "大碗先生",
+  "东北烧烤", "新疆烧烤", "烤肉", "火锅", "盛香亭", "寿司", "西餐", "喝粥",
+  "烤鸭", "粉面", "甜食", "咖喱饭", "韩式拌饭", "日式牛丼饭", "猪脚饭",
+  "煲仔饭", "炒菜-川菜", "炒菜-东北菜", "小龙虾", "烤鱼", "泰餐",
+];
+
 export async function initDb() {
   if (initialized) return;
   console.log("[initDb] Creating tables...");
@@ -59,12 +69,35 @@ export async function initDb() {
     author TEXT NOT NULL DEFAULT '他',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`;
+  await query`CREATE TABLE IF NOT EXISTS dishes (
+    id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
+  await query`CREATE TABLE IF NOT EXISTS meal_history (
+    id SERIAL PRIMARY KEY,
+    dish_id INTEGER REFERENCES dishes(id) ON DELETE SET NULL,
+    dish_name TEXT NOT NULL,
+    eaten_date TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`;
   await query`INSERT INTO settings (key, value) VALUES ('start_date', '') ON CONFLICT (key) DO NOTHING`;
   await query`INSERT INTO settings (key, value) VALUES ('my_name', '他') ON CONFLICT (key) DO NOTHING`;
   await query`INSERT INTO settings (key, value) VALUES ('her_name', '她') ON CONFLICT (key) DO NOTHING`;
+
+  // 初始菜品只 seed 一次。标记位保证：被删掉的菜不会因为重启而"复活"。
+  const seeded = await query`SELECT value FROM settings WHERE key = 'dishes_seeded'`;
+  if (seeded.length === 0) {
+    for (const name of SEED_DISHES) {
+      await query`INSERT INTO dishes (name) VALUES (${name}) ON CONFLICT (name) DO NOTHING`;
+    }
+    await query`INSERT INTO settings (key, value) VALUES ('dishes_seeded', '1') ON CONFLICT (key) DO NOTHING`;
+  }
+
   try { await query`CREATE INDEX IF NOT EXISTS idx_memories_date ON memories (date)`; } catch {}
   try { await query`CREATE INDEX IF NOT EXISTS idx_memories_location ON memories (location)`; } catch {}
   try { await query`CREATE INDEX IF NOT EXISTS idx_messages_created ON messages (created_at)`; } catch {}
+  try { await query`CREATE INDEX IF NOT EXISTS idx_meal_history_created ON meal_history (created_at)`; } catch {}
   initialized = true;
   console.log("[initDb] Tables created successfully");
   } catch (e) {
@@ -338,4 +371,65 @@ export async function deleteWish(id: number) {
   await initDb();
   await query`DELETE FROM wishes WHERE id = ${id}`;
   return true;
+}
+
+// ===== 吃什么 =====
+
+export interface Dish {
+  id: number;
+  name: string;
+  created_at: string;
+}
+
+export interface MealRecord {
+  id: number;
+  dish_id: number | null;
+  dish_name: string;
+  eaten_date: string;
+  created_at: string;
+}
+
+export async function getDishes(): Promise<Dish[]> {
+  await initDb();
+  const rows = await query`SELECT * FROM dishes ORDER BY name ASC`;
+  return rows.map((r) => row<Dish>(r));
+}
+
+export async function createDish(name: string): Promise<Dish | null> {
+  await initDb();
+  const rows = await query`
+    INSERT INTO dishes (name) VALUES (${name})
+    ON CONFLICT (name) DO NOTHING RETURNING *`;
+  return rows[0] ? row<Dish>(rows[0]) : null;
+}
+
+export async function updateDish(id: number, name: string): Promise<Dish | null> {
+  await initDb();
+  const rows = await query`UPDATE dishes SET name = ${name} WHERE id = ${id} RETURNING *`;
+  return rows[0] ? row<Dish>(rows[0]) : null;
+}
+
+export async function deleteDish(id: number) {
+  await initDb();
+  await query`DELETE FROM dishes WHERE id = ${id}`;
+  return true;
+}
+
+export async function getMealHistory(limit = 100): Promise<MealRecord[]> {
+  await initDb();
+  const rows = await query`
+    SELECT * FROM meal_history ORDER BY created_at DESC LIMIT ${limit}`;
+  return rows.map((r) => row<MealRecord>(r));
+}
+
+export async function recordMeal(dish: Dish): Promise<MealRecord> {
+  await initDb();
+  // 北京时间日期，避免 UTC 导致跨天差一天（与留言板同一套时区处理）
+  const eatenDate = new Date().toLocaleDateString("en-CA", {
+    timeZone: "Asia/Shanghai",
+  });
+  const rows = await query`
+    INSERT INTO meal_history (dish_id, dish_name, eaten_date)
+    VALUES (${dish.id}, ${dish.name}, ${eatenDate}) RETURNING *`;
+  return row<MealRecord>(rows[0]);
 }

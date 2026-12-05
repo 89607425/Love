@@ -9,6 +9,7 @@ const tabs = [
   { href: "/messages", label: "留言板", icon: "💌" },
   { href: "/wishes", label: "愿望", icon: "⭐" },
   { href: "/footprints", label: "足迹", icon: "🗺️" },
+  { href: "/food", label: "吃什么", icon: "🍚" },
 ];
 
 export default function Nav() {
