@@ -15,6 +15,6 @@ export async function POST(req: NextRequest) {
   if (typeof dishId !== "number" || typeof dishName !== "string") {
     return NextResponse.json({ error: "参数不对" }, { status: 400 });
   }
-  const record = await recordMeal({ id: dishId, name: dishName, created_at: "" });
+  const record = await recordMeal({ id: dishId, name: dishName });
   return NextResponse.json(record, { status: 201 });
 }

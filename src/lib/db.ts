@@ -16,14 +16,51 @@ function query(strings: TemplateStringsArray, ...params: unknown[]) {
 
 let initialized = false;
 
-// 初始菜品库——用户给的清单，仅首次部署时写入，之后完全交给页面管理
-const SEED_DISHES = [
-  "铁锅焖面", "锅包肉", "炒菜-湘菜", "粤菜", "螺狮粉", "椰子鸡", "鸡公煲",
-  "pizza", "麦当劳肯德基", "饺子", "麻辣烫", "铁锅炖", "食堂", "塔克",
-  "海底捞捞饭", "炸鸡", "鸡柳大人", "盖码饭", "卤肉饭", "汉堡", "大碗先生",
-  "东北烧烤", "新疆烧烤", "烤肉", "火锅", "盛香亭", "寿司", "西餐", "喝粥",
-  "烤鸭", "粉面", "甜食", "咖喱饭", "韩式拌饭", "日式牛丼饭", "猪脚饭",
-  "煲仔饭", "炒菜-川菜", "炒菜-东北菜", "小龙虾", "烤鱼", "泰餐",
+// 初始菜品库——用户给的清单，仅首次部署时写入，之后完全交给页面管理。
+// 标签预置：口味/形态/场景 各最多 1 个（见 lib/food-tags.ts）。
+const SEED_DISHES: { name: string; tags: string[] }[] = [
+  { name: "铁锅焖面", tags: ["主食", "重口"] },
+  { name: "锅包肉", tags: ["大菜", "甜", "聚餐"] },
+  { name: "炒菜-湘菜", tags: ["辣", "大菜"] },
+  { name: "粤菜", tags: ["清淡", "大菜"] },
+  { name: "螺狮粉", tags: ["主食", "重口", "一人食"] },
+  { name: "椰子鸡", tags: ["火锅", "清淡", "聚餐"] },
+  { name: "鸡公煲", tags: ["大菜", "重口"] },
+  { name: "pizza", tags: ["主食", "聚餐"] },
+  { name: "麦当劳肯德基", tags: ["小吃快餐", "一人食"] },
+  { name: "饺子", tags: ["主食"] },
+  { name: "麻辣烫", tags: ["小吃快餐", "辣", "一人食"] },
+  { name: "铁锅炖", tags: ["大菜", "聚餐"] },
+  { name: "食堂", tags: ["主食", "一人食"] },
+  { name: "塔克", tags: ["小吃快餐", "一人食"] },
+  { name: "海底捞捞饭", tags: ["主食", "一人食"] },
+  { name: "炸鸡", tags: ["小吃快餐", "一人食"] },
+  { name: "鸡柳大人", tags: ["小吃快餐", "一人食"] },
+  { name: "盖码饭", tags: ["主食", "一人食"] },
+  { name: "卤肉饭", tags: ["主食", "一人食"] },
+  { name: "汉堡", tags: ["主食", "一人食"] },
+  { name: "大碗先生", tags: ["主食", "一人食"] },
+  { name: "东北烧烤", tags: ["烧烤", "聚餐"] },
+  { name: "新疆烧烤", tags: ["烧烤", "聚餐"] },
+  { name: "烤肉", tags: ["烧烤", "聚餐"] },
+  { name: "火锅", tags: ["火锅", "聚餐"] },
+  { name: "盛香亭", tags: ["主食", "一人食"] },
+  { name: "寿司", tags: ["清淡", "一人食"] },
+  { name: "西餐", tags: ["大菜", "聚餐"] },
+  { name: "喝粥", tags: ["汤粥", "清淡", "一人食"] },
+  { name: "烤鸭", tags: ["大菜", "聚餐"] },
+  { name: "粉面", tags: ["主食", "一人食"] },
+  { name: "甜食", tags: ["小吃快餐", "甜"] },
+  { name: "咖喱饭", tags: ["主食", "重口"] },
+  { name: "韩式拌饭", tags: ["主食", "一人食"] },
+  { name: "日式牛丼饭", tags: ["主食", "一人食"] },
+  { name: "猪脚饭", tags: ["主食", "一人食"] },
+  { name: "煲仔饭", tags: ["主食", "一人食"] },
+  { name: "炒菜-川菜", tags: ["辣", "大菜"] },
+  { name: "炒菜-东北菜", tags: ["大菜", "聚餐"] },
+  { name: "小龙虾", tags: ["重口", "聚餐"] },
+  { name: "烤鱼", tags: ["大菜", "重口", "聚餐"] },
+  { name: "泰餐", tags: ["辣", "聚餐"] },
 ];
 
 export async function initDb() {
@@ -72,8 +109,14 @@ export async function initDb() {
   await query`CREATE TABLE IF NOT EXISTS dishes (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
+    tags TEXT NOT NULL DEFAULT '[]',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`;
+  try {
+    await query`ALTER TABLE dishes ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'`;
+  } catch {
+    // Column already exists
+  }
   await query`CREATE TABLE IF NOT EXISTS meal_history (
     id SERIAL PRIMARY KEY,
     dish_id INTEGER REFERENCES dishes(id) ON DELETE SET NULL,
@@ -88,10 +131,20 @@ export async function initDb() {
   // 初始菜品只 seed 一次。标记位保证：被删掉的菜不会因为重启而"复活"。
   const seeded = await query`SELECT value FROM settings WHERE key = 'dishes_seeded'`;
   if (seeded.length === 0) {
-    for (const name of SEED_DISHES) {
-      await query`INSERT INTO dishes (name) VALUES (${name}) ON CONFLICT (name) DO NOTHING`;
+    for (const dish of SEED_DISHES) {
+      await query`INSERT INTO dishes (name, tags) VALUES (${dish.name}, ${JSON.stringify(dish.tags)}) ON CONFLICT (name) DO NOTHING`;
     }
     await query`INSERT INTO settings (key, value) VALUES ('dishes_seeded', '1') ON CONFLICT (key) DO NOTHING`;
+  }
+
+  // 标签是后加的功能：老库已有菜品但 tags 是空数组。
+  // 用独立标记位回填一次，只填空([])、不覆盖用户已手动改过的标签。
+  const tagsSeeded = await query`SELECT value FROM settings WHERE key = 'dish_tags_seeded'`;
+  if (tagsSeeded.length === 0) {
+    for (const dish of SEED_DISHES) {
+      await query`UPDATE dishes SET tags = ${JSON.stringify(dish.tags)} WHERE name = ${dish.name} AND tags = '[]'`;
+    }
+    await query`INSERT INTO settings (key, value) VALUES ('dish_tags_seeded', '1') ON CONFLICT (key) DO NOTHING`;
   }
 
   try { await query`CREATE INDEX IF NOT EXISTS idx_memories_date ON memories (date)`; } catch {}
@@ -378,6 +431,7 @@ export async function deleteWish(id: number) {
 export interface Dish {
   id: number;
   name: string;
+  tags: string[];
   created_at: string;
 }
 
@@ -389,24 +443,47 @@ export interface MealRecord {
   created_at: string;
 }
 
+function parseDish(r: Record<string, unknown>): Dish {
+  const tags = typeof r.tags === "string" ? r.tags : "[]";
+  let parsed: string[] = [];
+  try {
+    parsed = JSON.parse(tags);
+  } catch {
+    parsed = [];
+  }
+  return {
+    id: Number(r.id),
+    name: String(r.name),
+    tags: Array.isArray(parsed) ? parsed.filter((t) => typeof t === "string") : [],
+    created_at: String(r.created_at),
+  };
+}
+
 export async function getDishes(): Promise<Dish[]> {
   await initDb();
   const rows = await query`SELECT * FROM dishes ORDER BY name ASC`;
-  return rows.map((r) => row<Dish>(r));
+  return rows.map(parseDish);
 }
 
-export async function createDish(name: string): Promise<Dish | null> {
+export async function createDish(name: string, tags: string[] = []): Promise<Dish | null> {
   await initDb();
   const rows = await query`
-    INSERT INTO dishes (name) VALUES (${name})
+    INSERT INTO dishes (name, tags) VALUES (${name}, ${JSON.stringify(tags)})
     ON CONFLICT (name) DO NOTHING RETURNING *`;
-  return rows[0] ? row<Dish>(rows[0]) : null;
+  return rows[0] ? parseDish(rows[0]) : null;
 }
 
-export async function updateDish(id: number, name: string): Promise<Dish | null> {
+export async function updateDish(
+  id: number,
+  name: string,
+  tags?: string[]
+): Promise<Dish | null> {
   await initDb();
-  const rows = await query`UPDATE dishes SET name = ${name} WHERE id = ${id} RETURNING *`;
-  return rows[0] ? row<Dish>(rows[0]) : null;
+  const existing = await query`SELECT tags FROM dishes WHERE id = ${id}`;
+  if (existing.length === 0) return null;
+  const tagsJson = tags !== undefined ? JSON.stringify(tags) : String(existing[0].tags);
+  const rows = await query`UPDATE dishes SET name = ${name}, tags = ${tagsJson} WHERE id = ${id} RETURNING *`;
+  return rows[0] ? parseDish(rows[0]) : null;
 }
 
 export async function deleteDish(id: number) {
@@ -422,7 +499,7 @@ export async function getMealHistory(limit = 100): Promise<MealRecord[]> {
   return rows.map((r) => row<MealRecord>(r));
 }
 
-export async function recordMeal(dish: Dish): Promise<MealRecord> {
+export async function recordMeal(dish: Pick<Dish, "id" | "name">): Promise<MealRecord> {
   await initDb();
   // 北京时间日期，避免 UTC 导致跨天差一天（与留言板同一套时区处理）
   const eatenDate = new Date().toLocaleDateString("en-CA", {

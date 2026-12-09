@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { Dish, MealRecord } from "@/lib/db";
+import { FOOD_TAG_GROUPS, FOOD_TAGS, MAX_TAGS } from "@/lib/food-tags";
 import Nav from "@/components/Nav";
 
 type Tab = "spin" | "library" | "history";
@@ -31,6 +32,16 @@ function weightedPool(candidates: Dish[], history: MealRecord[]): Dish[] {
   return pool;
 }
 
+function toggleGroupTag(selected: string[], groupTags: readonly string[], tag: string): string[] {
+  const inGroup = groupTags.filter((t) => selected.includes(t));
+  if (inGroup.includes(tag)) {
+    // 同一组再点一次 = 取消这个标签
+    return selected.filter((t) => t !== tag);
+  }
+  // 同一组最多 1 个：先移除本组其他标签，再加新的
+  return [...selected.filter((t) => !groupTags.includes(t)), tag];
+}
+
 export default function FoodPage() {
   const [tab, setTab] = useState<Tab>("spin");
   const [dishes, setDishes] = useState<Dish[]>([]);
@@ -39,6 +50,8 @@ export default function FoodPage() {
 
   const [current, setCurrent] = useState<Dish | null>(null);
   const [excluded, setExcluded] = useState<number[]>([]); // 本次会话换掉的，页面一走就没
+  const [shortlist, setShortlist] = useState<Dish[]>([]); // 决赛圈，同样会话内存
+  const [activeTag, setActiveTag] = useState<string | null>(null); // 转盘筛选：null=全部
   const [display, setDisplay] = useState("今天吃什么？");
   const [spinning, setSpinning] = useState(false);
   const [justPicked, setJustPicked] = useState(false);
@@ -46,9 +59,11 @@ export default function FoodPage() {
 
   // 菜库管理
   const [newDish, setNewDish] = useState("");
+  const [newTags, setNewTags] = useState<string[]>([]);
   const [dishError, setDishError] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editName, setEditName] = useState("");
+  const [editTags, setEditTags] = useState<string[]>([]);
 
   const fetchDishes = useCallback(async () => {
     const res = await fetch("/api/dishes", { cache: "no-store" });
@@ -66,9 +81,13 @@ export default function FoodPage() {
     };
   }, [fetchDishes, fetchHistory]);
 
+  const tagFiltered = useMemo(
+    () => (activeTag ? dishes.filter((d) => d.tags.includes(activeTag)) : dishes),
+    [dishes, activeTag]
+  );
   const available = useMemo(
-    () => dishes.filter((d) => !excluded.includes(d.id)),
-    [dishes, excluded]
+    () => tagFiltered.filter((d) => !excluded.includes(d.id)),
+    [tagFiltered, excluded]
   );
   const pool = useMemo(
     () => weightedPool(available, history),
@@ -108,19 +127,45 @@ export default function FoodPage() {
   const handleNext = () => {
     if (spinning) return;
     const nextExcluded = current ? [...excluded, current.id] : excluded;
-    const rest = dishes.filter((d) => !nextExcluded.includes(d.id));
+    const rest = dishes.filter(
+      (d) => (!activeTag || d.tags.includes(activeTag)) && !nextExcluded.includes(d.id)
+    );
     setExcluded(nextExcluded);
     if (rest.length === 0) {
       setCurrent(null);
-      setDisplay("没有别的了，先换个心情吧");
+      setDisplay("没有别的了，换个分类或先换个心情吧");
       return;
     }
     runSpin(rest, 400, () => {});
   };
 
-  const handlePick = async () => {
-    if (!current || spinning) return;
-    const dish = current;
+  const handleAddToShortlist = () => {
+    if (spinning || !current) return;
+    if (!shortlist.some((d) => d.id === current.id)) {
+      setShortlist([...shortlist, current]);
+    }
+    // 加入决赛圈后这道也本轮不再摇到，接着摇下一个
+    const nextExcluded = [...excluded, current.id];
+    const rest = dishes.filter(
+      (d) => (!activeTag || d.tags.includes(activeTag)) && !nextExcluded.includes(d.id)
+    );
+    setExcluded(nextExcluded);
+    if (rest.length === 0) {
+      setCurrent(null);
+      setDisplay("都进决赛圈了，从下面挑一个吧");
+      return;
+    }
+    runSpin(rest, 400, () => {});
+  };
+
+  const handleRemoveFromShortlist = (id: number) => {
+    // 移出决赛圈：本轮仍不再出现（已经看过它了）
+    setShortlist((s) => s.filter((d) => d.id !== id));
+    setExcluded((e) => (e.includes(id) ? e : [...e, id]));
+  };
+
+  const settle = async (dish: Dish) => {
+    if (spinning) return;
     const res = await fetch("/api/meal-history", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -130,21 +175,39 @@ export default function FoodPage() {
       await fetchHistory();
       setCurrent(null);
       setExcluded([]); // 一次会话结束，排除集清空
+      setShortlist([]); // 决赛圈一起清空
       setDisplay("今天吃什么？");
       setJustPicked(true);
     }
   };
 
+  const handlePick = () => {
+    if (current) settle(current);
+  };
+
+  const handlePickFromShortlist = (dish: Dish) => settle(dish);
+
+  const handleTagChange = (tag: string | null) => {
+    if (timerRef.current) clearInterval(timerRef.current);
+    timerRef.current = null;
+    setActiveTag(tag);
+    setSpinning(false);
+    setCurrent(null);
+    setExcluded([]);
+    setDisplay("今天吃什么？");
+  };
+
   const addDish = async () => {
     const name = newDish.trim();
-    if (!name) return;
+    if (!name || newTags.length === 0) return;
     const res = await fetch("/api/dishes", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, tags: newTags }),
     });
     if (res.ok) {
       setNewDish("");
+      setNewTags([]);
       setDishError("");
       fetchDishes();
     } else {
@@ -155,11 +218,11 @@ export default function FoodPage() {
 
   const saveDish = async (id: number) => {
     const name = editName.trim();
-    if (!name) return;
+    if (!name || editTags.length === 0) return;
     const res = await fetch(`/api/dishes/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, tags: editTags }),
     });
     if (res.ok) {
       setEditingId(null);
@@ -167,7 +230,7 @@ export default function FoodPage() {
       fetchDishes();
     } else {
       const data = await res.json().catch(() => ({}));
-      setDishError(data.error || "改名失败");
+      setDishError(data.error || "保存失败");
     }
   };
 
@@ -180,6 +243,7 @@ export default function FoodPage() {
       setExcluded([]);
       setDisplay("今天吃什么？");
     }
+    setShortlist((s) => s.filter((d) => d.id !== id));
   };
 
   const groupedHistory = useMemo(() => {
@@ -234,21 +298,31 @@ export default function FoodPage() {
               current={current}
               spinning={spinning}
               justPicked={justPicked}
-              total={dishes.length}
+              total={pool.length}
               excludedCount={excluded.length}
+              activeTag={activeTag}
+              shortlist={shortlist}
+              onTagChange={handleTagChange}
               onSpin={handleSpin}
               onNext={handleNext}
               onPick={handlePick}
+              onAddToShortlist={handleAddToShortlist}
+              onRemoveFromShortlist={handleRemoveFromShortlist}
+              onPickFromShortlist={handlePickFromShortlist}
             />
           ) : tab === "library" ? (
             <LibraryPanel
               dishes={dishes}
               newDish={newDish}
               setNewDish={setNewDish}
+              newTags={newTags}
+              setNewTags={setNewTags}
               dishError={dishError}
               editingId={editingId}
               editName={editName}
+              editTags={editTags}
               setEditName={setEditName}
+              setEditTags={setEditTags}
               setEditingId={setEditingId}
               onAdd={addDish}
               onEdit={saveDish}
@@ -265,6 +339,46 @@ export default function FoodPage() {
   );
 }
 
+function TagPicker({
+  selected,
+  onChange,
+}: {
+  selected: string[];
+  onChange: (tags: string[]) => void;
+}) {
+  return (
+    <div className="space-y-2">
+      {FOOD_TAG_GROUPS.map((group) => (
+        <div key={group.name}>
+          <p className="text-[11px] text-gray-400 mb-1 px-0.5">{group.name}</p>
+          <div className="flex flex-wrap gap-1.5">
+            {group.tags.map((tag) => {
+              const on = selected.includes(tag);
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => onChange(toggleGroupTag(selected, group.tags, tag))}
+                  className={`px-2.5 py-1 rounded-full text-xs transition-colors ${
+                    on
+                      ? "bg-rose-500 text-white"
+                      : "bg-white text-gray-500 border border-gray-200"
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+      <p className="text-[11px] text-gray-400 px-0.5">
+        已选 {selected.length}/{MAX_TAGS} 个 · 每组最多 1 个
+      </p>
+    </div>
+  );
+}
+
 function SpinPanel({
   display,
   current,
@@ -272,9 +386,15 @@ function SpinPanel({
   justPicked,
   total,
   excludedCount,
+  activeTag,
+  shortlist,
+  onTagChange,
   onSpin,
   onNext,
   onPick,
+  onAddToShortlist,
+  onRemoveFromShortlist,
+  onPickFromShortlist,
 }: {
   display: string;
   current: Dish | null;
@@ -282,29 +402,66 @@ function SpinPanel({
   justPicked: boolean;
   total: number;
   excludedCount: number;
+  activeTag: string | null;
+  shortlist: Dish[];
+  onTagChange: (tag: string | null) => void;
   onSpin: () => void;
   onNext: () => void;
   onPick: () => void;
+  onAddToShortlist: () => void;
+  onRemoveFromShortlist: (id: number) => void;
+  onPickFromShortlist: (dish: Dish) => void;
 }) {
   if (total === 0) {
     return (
       <div className="text-center py-16">
         <p className="text-4xl mb-3">🍽️</p>
-        <p className="text-gray-400 text-sm">菜库是空的</p>
-        <p className="text-gray-400 text-sm">去「菜库」加几道菜吧</p>
+        <p className="text-gray-400 text-sm">
+          {activeTag ? `「${activeTag}」分类还没有菜` : "菜库是空的"}
+        </p>
+        <p className="text-gray-400 text-sm">
+          {activeTag ? "换个分类，或去菜库给它加标签" : "去「菜库」加几道菜吧"}
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col items-center justify-center min-h-full py-6">
+    <div className="flex flex-col items-center py-4">
+      {/* 标签筛选：单选，横向可滑 */}
+      <div className="w-full flex gap-1.5 overflow-x-auto pb-2 mb-2 shrink-0">
+        <button
+          onClick={() => onTagChange(null)}
+          className={`px-3 py-1 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors ${
+            activeTag === null
+              ? "bg-rose-500 text-white"
+              : "bg-white text-gray-500 border border-gray-200"
+          }`}
+        >
+          全部
+        </button>
+        {FOOD_TAGS.map((tag) => (
+          <button
+            key={tag}
+            onClick={() => onTagChange(activeTag === tag ? null : tag)}
+            className={`px-3 py-1 rounded-full text-xs whitespace-nowrap shrink-0 transition-colors ${
+              activeTag === tag
+                ? "bg-rose-500 text-white"
+                : "bg-white text-gray-500 border border-gray-200"
+            }`}
+          >
+            {tag}
+          </button>
+        ))}
+      </div>
+
       {justPicked && (
-        <p className="text-sm text-rose-500 font-medium mb-4 animate-slide-up">
+        <p className="text-sm text-rose-500 font-medium mb-3 animate-slide-up">
           ✓ 记下了，就吃这个
         </p>
       )}
       <div
-        className={`w-56 h-56 rounded-full flex items-center justify-center text-center px-6 transition-all duration-300 ${
+        className={`w-52 h-52 rounded-full flex items-center justify-center text-center px-5 transition-all duration-300 shrink-0 ${
           spinning
             ? "bg-rose-200 scale-105"
             : current
@@ -321,7 +478,20 @@ function SpinPanel({
         </span>
       </div>
 
-      <div className="mt-8 w-full max-w-xs space-y-3">
+      {current && current.tags.length > 0 && !spinning && (
+        <div className="flex flex-wrap justify-center gap-1 mt-3">
+          {current.tags.map((t) => (
+            <span
+              key={t}
+              className="px-2 py-0.5 rounded-full text-[11px] bg-rose-50 text-rose-500"
+            >
+              {t}
+            </span>
+          ))}
+        </div>
+      )}
+
+      <div className="mt-6 w-full max-w-xs space-y-2.5 shrink-0">
         {!current ? (
           <button
             onClick={onSpin}
@@ -332,13 +502,22 @@ function SpinPanel({
           </button>
         ) : (
           <>
-            <button
-              onClick={onNext}
-              disabled={spinning}
-              className="w-full py-3.5 bg-white border border-rose-200 text-rose-500 rounded-2xl font-medium hover:bg-rose-50 transition-colors disabled:opacity-50 active:scale-[0.98]"
-            >
-              🔄 换一个
-            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={onNext}
+                disabled={spinning}
+                className="flex-1 py-3 bg-white border border-rose-200 text-rose-500 rounded-2xl font-medium hover:bg-rose-50 transition-colors disabled:opacity-50 active:scale-[0.98]"
+              >
+                🔄 换一个
+              </button>
+              <button
+                onClick={onAddToShortlist}
+                disabled={spinning}
+                className="flex-1 py-3 bg-amber-50 border border-amber-200 text-amber-700 rounded-2xl font-medium hover:bg-amber-100 transition-colors disabled:opacity-50 active:scale-[0.98]"
+              >
+                ⭐ 留着
+              </button>
+            </div>
             <button
               onClick={onPick}
               disabled={spinning}
@@ -350,11 +529,44 @@ function SpinPanel({
         )}
       </div>
 
-      <p className="mt-5 text-[11px] text-gray-400 text-center">
-        菜库共 {total} 道{excludedCount > 0 ? ` · 本次已跳过 ${excludedCount} 道` : ""}
+      {shortlist.length > 0 && (
+        <div className="w-full max-w-xs mt-6 shrink-0">
+          <div className="flex items-center justify-between px-1 mb-2">
+            <p className="text-sm font-medium text-amber-700">
+              🏆 决赛圈（{shortlist.length}）
+            </p>
+            <p className="text-[11px] text-gray-400">点一道直接定下来</p>
+          </div>
+          <div className="space-y-1.5">
+            {shortlist.map((d) => (
+              <div
+                key={d.id}
+                className="flex items-center gap-2 bg-amber-50/70 border border-amber-200 rounded-xl px-3 py-2.5"
+              >
+                <button
+                  onClick={() => onPickFromShortlist(d)}
+                  className="flex-1 text-left text-sm text-gray-800 font-medium"
+                >
+                  {d.name}
+                </button>
+                <button
+                  onClick={() => onRemoveFromShortlist(d.id)}
+                  className="text-amber-400 hover:text-red-500 text-sm px-1 shrink-0"
+                  aria-label={`移出 ${d.name}`}
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <p className="mt-5 text-[11px] text-gray-400 text-center shrink-0">
+        可摇 {total} 道{excludedCount > 0 ? ` · 本次已跳过 ${excludedCount} 道` : ""}
       </p>
-      <p className="mt-1 text-[11px] text-gray-300 text-center">
-        换掉只在这次有效，不会记进黑名单
+      <p className="mt-1 text-[11px] text-gray-300 text-center shrink-0">
+        换掉、留着都只在本次有效，不留黑名单
       </p>
     </div>
   );
@@ -364,10 +576,14 @@ function LibraryPanel({
   dishes,
   newDish,
   setNewDish,
+  newTags,
+  setNewTags,
   dishError,
   editingId,
   editName,
+  editTags,
   setEditName,
+  setEditTags,
   setEditingId,
   onAdd,
   onEdit,
@@ -376,34 +592,41 @@ function LibraryPanel({
   dishes: Dish[];
   newDish: string;
   setNewDish: (v: string) => void;
+  newTags: string[];
+  setNewTags: (v: string[]) => void;
   dishError: string;
   editingId: number | null;
   editName: string;
+  editTags: string[];
   setEditName: (v: string) => void;
+  setEditTags: (v: string[]) => void;
   setEditingId: (v: number | null) => void;
   onAdd: () => void;
   onEdit: (id: number) => void;
   onDelete: (id: number, name: string) => void;
 }) {
   return (
-    <div className="space-y-3">
-      <div className="flex gap-2">
-        <input
-          value={newDish}
-          onChange={(e) => setNewDish(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") onAdd();
-          }}
-          placeholder="加一道菜..."
-          className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 focus:border-rose-300 focus:ring-2 focus:ring-rose-100 outline-none text-sm"
-        />
-        <button
-          onClick={onAdd}
-          disabled={!newDish.trim()}
-          className="px-5 py-2.5 bg-rose-500 text-white rounded-xl font-medium disabled:opacity-40 shrink-0"
-        >
-          添加
-        </button>
+    <div className="space-y-4">
+      <div className="bg-white border border-rose-100 rounded-2xl p-3.5 space-y-3">
+        <div className="flex gap-2">
+          <input
+            value={newDish}
+            onChange={(e) => setNewDish(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") onAdd();
+            }}
+            placeholder="加一道菜..."
+            className="flex-1 px-4 py-2.5 rounded-xl border border-gray-200 focus:border-rose-300 focus:ring-2 focus:ring-rose-100 outline-none text-sm"
+          />
+          <button
+            onClick={onAdd}
+            disabled={!newDish.trim() || newTags.length === 0}
+            className="px-5 py-2.5 bg-rose-500 text-white rounded-xl font-medium disabled:opacity-40 shrink-0"
+          >
+            添加
+          </button>
+        </div>
+        <TagPicker selected={newTags} onChange={setNewTags} />
       </div>
       {dishError && <p className="text-xs text-red-500 px-1">{dishError}</p>}
 
@@ -413,40 +636,57 @@ function LibraryPanel({
         {dishes.map((d) => (
           <div
             key={d.id}
-            className="flex items-center gap-2 bg-white border border-rose-100 rounded-xl px-3 py-2.5"
+            className="bg-white border border-rose-100 rounded-xl px-3 py-2.5"
           >
             {editingId === d.id ? (
-              <>
-                <input
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") onEdit(d.id);
-                    if (e.key === "Escape") setEditingId(null);
-                  }}
-                  autoFocus
-                  className="flex-1 px-3 py-1.5 rounded-lg border border-rose-200 outline-none text-sm"
-                />
-                <button
-                  onClick={() => onEdit(d.id)}
-                  className="text-rose-500 text-xs shrink-0"
-                >
-                  保存
-                </button>
-                <button
-                  onClick={() => setEditingId(null)}
-                  className="text-gray-400 text-xs shrink-0"
-                >
-                  取消
-                </button>
-              </>
+              <div className="space-y-3 py-1">
+                <div className="flex gap-2">
+                  <input
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") onEdit(d.id);
+                      if (e.key === "Escape") setEditingId(null);
+                    }}
+                    autoFocus
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-rose-200 outline-none text-sm"
+                  />
+                  <button
+                    onClick={() => onEdit(d.id)}
+                    disabled={editTags.length === 0}
+                    className="text-rose-500 text-xs shrink-0 disabled:opacity-40"
+                  >
+                    保存
+                  </button>
+                  <button
+                    onClick={() => setEditingId(null)}
+                    className="text-gray-400 text-xs shrink-0"
+                  >
+                    取消
+                  </button>
+                </div>
+                <TagPicker selected={editTags} onChange={setEditTags} />
+              </div>
             ) : (
-              <>
-                <span className="flex-1 text-sm text-gray-700">{d.name}</span>
+              <div className="flex items-start gap-2">
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-gray-700">{d.name}</p>
+                  <div className="flex flex-wrap gap-1 mt-1">
+                    {d.tags.map((t) => (
+                      <span
+                        key={t}
+                        className="px-1.5 py-0.5 rounded-full text-[10px] bg-gray-100 text-gray-500"
+                      >
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                </div>
                 <button
                   onClick={() => {
                     setEditingId(d.id);
                     setEditName(d.name);
+                    setEditTags([...d.tags]);
                   }}
                   className="text-gray-400 hover:text-rose-500 text-xs shrink-0 px-1"
                 >
@@ -458,7 +698,7 @@ function LibraryPanel({
                 >
                   ✕
                 </button>
-              </>
+              </div>
             )}
           </div>
         ))}
